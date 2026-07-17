@@ -52,7 +52,7 @@ def populate_passing_ledger(config: AppConfig) -> None:
                 (f"heartbeat-{index}", observed.isoformat()),
             )
         for index in range(3):
-            position_id = f"position-{index}"
+            position_id = f"paper-position-{index}"
             connection.execute(
                 """
                 INSERT INTO positions VALUES (
@@ -139,7 +139,10 @@ def test_matching_markdown_and_json_report_pass_strict_checks(tmp_path: Path) ->
     markdown = artifacts.markdown_path.read_text(encoding="utf-8")
     assert artifacts.report.passed
     assert payload["report_digest"] == artifacts.report.report_digest
+    assert payload["code_digest"] == artifacts.report.code_digest
+    assert artifacts.report.code_digest != "UNVERIFIED"
     assert artifacts.report.report_digest in markdown
+    assert artifacts.report.code_digest in markdown
     assert "**Overall result:** `PASS`" in markdown
     assert artifacts.report.pnl.net_pnl_usdt > 0
 

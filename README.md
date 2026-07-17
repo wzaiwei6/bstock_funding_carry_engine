@@ -30,8 +30,10 @@ The engine looks for a matched carry position on Binance:
   collateral-rate read and an additional 50% internal haircut.
 
 It discovers pairs dynamically from active exchange metadata. A spot base ending in `B` is mapped
-to a perpetual with the suffix removed; both legs must pass exchange-rule, depth, history, and
-freshness checks. Availability and jurisdiction eligibility can change—review the current
+to a perpetual with the suffix removed; cross-market types are excluded and the two prices must
+pass a broad parity check before the pair is treated as a bStock candidate. Both legs must then
+pass exchange-rule, depth, history, and freshness checks. Availability and jurisdiction
+eligibility can change—review the current
 [Binance bStocks guide](https://www.binance.com/en/academy/articles/what-are-bstocks-a-guide-to-tokenized-stocks-on-binance),
 [equity perpetual guide](https://www.binance.com/en/academy/articles/how-to-trade-stock-perpetual-contracts-on-binance),
 and [API catalog](https://developers.binance.com/en/docs/catalog) before use.
@@ -237,7 +239,8 @@ Live use requires all of the following—not merely API keys:
 
 1. edit a private config so `live.enabled: true` and `live.capital_budget_usdt > 0`;
 2. complete a strict paper `PASS` report;
-3. manually bind that report to the current Git revision and non-secret config digest;
+3. manually bind that report to a clean Git revision, the actual source digest, and the
+   non-secret config digest;
 4. use a Portfolio Margin API key with only the required read/trade permissions and no withdrawal
    permission;
 5. pass signed account, collateral-rate, leverage, database, stream-capability, and foreign-position
@@ -257,8 +260,8 @@ bstock-funding-carry run \
   --mode live
 ```
 
-`approve-live` rejects a failing or modified report and becomes stale after a relevant config
-change or Git revision change. The first clean canary round trip does not auto-promote:
+`approve-live` rejects a failing or modified report, any tracked worktree edit, and any source,
+config, or Git revision mismatch. The first clean canary round trip does not auto-promote:
 
 ```bash
 bstock-funding-carry promote-live \
@@ -318,14 +321,14 @@ finds unresolved local state; inspect the ledger and reconcile the exchange by c
 before restarting. Automatic cross-process takeover is not claimed.
 
 Do not edit the SQLite database to force a PASS or approval. Approval digests bind the immutable
-report, Git revision, and strategy-relevant configuration.
+report, clean Git revision, actual source digest, and strategy-relevant configuration.
 
 ## Verification status
 
 | Check | Status in this public repository |
 |---|---|
-| Unit, fault, lint, strict typing, package build | verified by the documented local suite |
-| Credential-free public scan | environment-dependent; run locally |
+| Unit, fault, lint, strict typing, package build | **VERIFIED 2026-07-17**: Ruff, strict MyPy, 101 tests, sdist, and wheel passed locally |
+| Credential-free public scan | **VERIFIED 2026-07-17**: 38 suffix mappings; `AR` and `B` false suffix matches rejected by price parity; no entry at the observed cost-complete edge; freshness can change the final candidate count |
 | Signed Portfolio Margin read-only preflight | **UNVERIFIED** |
 | Account-specific bStock collateral eligibility/rate | **UNVERIFIED** |
 | Continuous 72-hour strict paper gate | **UNVERIFIED** |

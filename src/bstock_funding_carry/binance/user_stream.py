@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -167,6 +169,88 @@ class PortfolioUserStream:
             reason=f"stream error: {type(error).__name__}",
             last_event_at=self._health.last_event_at,
         )
+
+
+class PortfolioStreamMonitor:
+    """Continuously consume PM streams on a dedicated async event-loop thread."""
+
+    def __init__(self, stream: PortfolioUserStream) -> None:
+        self._stream = stream
+        self._stop = threading.Event()
+        self._started = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        thread = self._thread
+        return self._started.is_set() and thread is not None and thread.is_alive()
+
+    def start(self, *, startup_timeout_seconds: float = 5.0) -> None:
+        """Start active order, balance, and position consumers exactly once."""
+
+        if startup_timeout_seconds <= 0:
+            raise ValueError("stream monitor startup timeout must be positive")
+        if self._thread is not None:
+            raise RuntimeError("Portfolio Margin stream monitor has already started")
+        self._thread = threading.Thread(
+            target=self._thread_main,
+            name="bstock-portfolio-stream",
+            daemon=True,
+        )
+        self._thread.start()
+        if not self._started.wait(startup_timeout_seconds):
+            self.stop()
+            raise RuntimeError("Portfolio Margin stream monitor did not start")
+
+    def stop(self, *, join_timeout_seconds: float = 5.0) -> None:
+        """Cancel active watchers and close the CCXT Pro client."""
+
+        if join_timeout_seconds <= 0:
+            raise ValueError("stream monitor join timeout must be positive")
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(join_timeout_seconds)
+
+    def _thread_main(self) -> None:
+        try:
+            asyncio.run(self._run())
+        finally:
+            self._started.set()
+
+    async def _run(self) -> None:
+        watchers = (
+            asyncio.create_task(self._watch_orders()),
+            asyncio.create_task(self._watch_balance()),
+            asyncio.create_task(self._watch_positions()),
+        )
+        self._started.set()
+        try:
+            while not self._stop.is_set():
+                done, _ = await asyncio.wait(
+                    watchers,
+                    timeout=0.25,
+                    return_when=asyncio.FIRST_EXCEPTION,
+                )
+                if done:
+                    break
+        finally:
+            for watcher in watchers:
+                watcher.cancel()
+            await asyncio.gather(*watchers, return_exceptions=True)
+            await self._stream.close()
+
+    async def _watch_orders(self) -> None:
+        while not self._stop.is_set():
+            await self._stream.watch_order_updates()
+
+    async def _watch_balance(self) -> None:
+        while not self._stop.is_set():
+            await self._stream.watch_balance_update()
+
+    async def _watch_positions(self) -> None:
+        while not self._stop.is_set():
+            await self._stream.watch_position_updates()
 
 
 def parse_risk_level_event(payload: Mapping[str, object]) -> PortfolioRiskEvent | None:

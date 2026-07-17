@@ -4,6 +4,7 @@ from typing import cast
 import pytest
 
 from bstock_funding_carry.binance.user_stream import (
+    PortfolioStreamMonitor,
     PortfolioUserStream,
     parse_risk_level_event,
 )
@@ -91,3 +92,40 @@ def test_risk_level_event_parser() -> None:
     assert event is not None
     assert str(event.uni_mmr) == "2.8"
     assert parse_risk_level_event({"e": "ACCOUNT_UPDATE"}) is None
+
+
+def test_background_monitor_starts_and_stops_active_consumers() -> None:
+    class BlockingStreamApi(FakeStreamApi):
+        async def watch_orders(
+            self,
+            symbol: str | None,
+            since: int | None,
+            limit: int | None,
+            params: object,
+        ) -> object:
+            del symbol, since, limit, params
+            await asyncio.sleep(60)
+            return []
+
+        async def watch_balance(self, params: object) -> object:
+            del params
+            await asyncio.sleep(60)
+            return {}
+
+        async def watch_positions(
+            self,
+            symbols: object,
+            since: int | None,
+            limit: int | None,
+            params: object,
+        ) -> object:
+            del symbols, since, limit, params
+            await asyncio.sleep(60)
+            return []
+
+    stream = PortfolioUserStream(BlockingStreamApi())
+    monitor = PortfolioStreamMonitor(stream)
+    monitor.start(startup_timeout_seconds=1)
+    assert monitor.running
+    monitor.stop(join_timeout_seconds=1)
+    assert not monitor.running

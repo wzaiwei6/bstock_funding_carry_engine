@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import sys
@@ -22,6 +21,7 @@ from bstock_funding_carry.binance.portfolio_client import (
     default_portfolio_api,
 )
 from bstock_funding_carry.binance.user_stream import (
+    PortfolioStreamMonitor,
     PortfolioUserStream,
     default_portfolio_stream_api,
 )
@@ -289,11 +289,13 @@ def _run_live(config: AppConfig, *, once: bool) -> int:
         client = PortfolioMarginClient(default_portfolio_api(config.credentials))
         initial_snapshot = client.account_snapshot()
         stream = PortfolioUserStream(default_portfolio_stream_api(config.credentials))
+        monitor = PortfolioStreamMonitor(stream)
+        monitor.start()
     except Exception as exc:
         if notifier is not None:
             notifier.send(f"bStock live preflight failed: {type(exc).__name__}")
         raise CliError(f"signed Portfolio Margin preflight failed: {type(exc).__name__}") from exc
-    if not stream.health.available or stream.health.degraded:
+    if not monitor.running or not stream.health.available or stream.health.degraded:
         raise CliError("Portfolio Margin user stream capability is degraded")
     market_data = _build_market_data()
     scanner = _build_scanner(config, market_data)
@@ -335,8 +337,12 @@ def _run_live(config: AppConfig, *, once: bool) -> int:
         health = stream.health
         return RuntimeHealth(
             account_healthy=True,
-            user_stream_healthy=health.available and not health.degraded,
-            reasons=() if health.available and not health.degraded else ("stream degraded",),
+            user_stream_healthy=monitor.running and health.available and not health.degraded,
+            reasons=(
+                ()
+                if monitor.running and health.available and not health.degraded
+                else ("stream degraded",)
+            ),
         )
 
     runner = StrategyRunner(
@@ -373,7 +379,7 @@ def _run_live(config: AppConfig, *, once: bool) -> int:
     except KeyboardInterrupt:
         print("stopped by operator")
     finally:
-        asyncio.run(stream.close())
+        monitor.stop()
     return 0
 
 

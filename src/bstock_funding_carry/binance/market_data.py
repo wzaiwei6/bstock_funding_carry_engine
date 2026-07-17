@@ -153,6 +153,8 @@ class BinanceMarketData:
         markets = self._read(lambda: exchange.load_markets(reload))
         rules: list[SymbolRules] = []
         for market in markets.values():
+            if not _market_matches_kind(market, kind):
+                continue
             try:
                 rules.append(normalize_symbol_rules(market, kind))
             except MarketDataError:
@@ -328,6 +330,16 @@ def normalize_symbol_rules(market: Mapping[str, object], kind: MarketKind) -> Sy
         min_notional=min_notional,
         active=active,
     )
+
+
+def _market_matches_kind(market: Mapping[str, object], kind: MarketKind) -> bool:
+    """Reject cross-type CCXT markets while keeping minimal test fixtures compatible."""
+
+    if kind is MarketKind.SPOT:
+        spot = market.get("spot")
+        return spot is not False and market.get("contract") is not True
+    swap = market.get("swap")
+    return swap is not False and market.get("spot") is not True
 
 
 def executable_price(book: OrderBook, side: Side, quantity: Decimal) -> ExecutablePrice:

@@ -27,8 +27,9 @@
 - bStock 留在统一账户中，但内部估值必须先读取官方抵押率，再额外乘以 50% 折扣。
 
 交易对从实时交易所元数据动态发现。引擎把以 `B` 结尾的现货基础资产映射到去掉该后缀
-的永续合约；两条腿都必须通过交易规则、深度、历史和新鲜度检查。产品可用性与司法辖区
-资格可能变化，使用前请查看最新的
+的永续合约，先排除跨市场类型，并要求两边价格通过宽幅同价检查，之后才视为 bStock 候选；
+两条腿还必须通过交易规则、深度、历史和新鲜度检查。产品可用性与司法辖区资格可能变化，
+使用前请查看最新的
 [Binance bStocks 说明](https://www.binance.com/en/academy/articles/what-are-bstocks-a-guide-to-tokenized-stocks-on-binance)、
 [美股永续说明](https://www.binance.com/en/academy/articles/how-to-trade-stock-perpetual-contracts-on-binance)
 和 [API 目录](https://developers.binance.com/en/docs/catalog)。
@@ -223,7 +224,7 @@ bstock-funding-carry report --config config/config.yaml
 
 1. 在私有配置中设置 `live.enabled: true` 和正数 `live.capital_budget_usdt`；
 2. 完成严格 Paper `PASS` 报告；
-3. 人工把该报告绑定到当前 Git 版本与非敏感配置摘要；
+3. 人工把该报告绑定到干净的 Git 版本、实际源码摘要与非敏感配置摘要；
 4. 使用仅具备必要读取/交易权限、无提现权限的统一账户 API 密钥；
 5. 通过签名账户、抵押率、杠杆、数据库、Stream 能力和外部仓位预检；
 6. 人工晋级前始终限制在 1 个仓位、每腿 100 USDT。
@@ -241,8 +242,8 @@ bstock-funding-carry run \
   --mode live
 ```
 
-`approve-live` 会拒绝 FAIL 或被修改的报告；相关配置或 Git 版本变化后，已有批准自动失效。首次
-Canary 完整往返不会自动放大仓位：
+`approve-live` 会拒绝 FAIL 或被修改的报告、任何受跟踪工作区改动，以及源码、配置或 Git 版本
+不匹配。首次 Canary 完整往返不会自动放大仓位：
 
 ```bash
 bstock-funding-carry promote-live \
@@ -296,14 +297,15 @@ REST 对账和自有仓位风险退出仍保留。Binance 还记录了统一账�
 显式恢复状态会自动处理。启动时，如果公开 CLI 发现未解决本地状态，就会拒绝提交新订单；应先按
 client order ID 对账交易所再重启。项目没有声称支持自动跨进程接管。
 
-不要手工修改 SQLite 来强制 PASS 或批准。批准摘要绑定不可变报告、Git 版本和策略相关配置。
+不要手工修改 SQLite 来强制 PASS 或批准。批准摘要绑定不可变报告、干净的 Git 版本、实际源码
+摘要和策略相关配置。
 
 ## 验证状态
 
 | 检查项 | 公开仓库状态 |
 |---|---|
-| 单元/故障测试、Lint、严格类型、包构建 | 由文档中的本地套件验证 |
-| 无凭证公共扫描 | 依赖运行环境，请在本地执行 |
+| 单元/故障测试、Lint、严格类型、包构建 | **VERIFIED 2026-07-17**：本地 Ruff、严格 MyPy、101 项测试、sdist 与 wheel 全部通过 |
+| 无凭证公共扫描 | **VERIFIED 2026-07-17**：发现 38 个后缀映射；`AR`、`B` 两个误匹配被同价检查拒绝；当时全成本边际下无开仓，最终候选数会随行情新鲜度变化 |
 | 签名统一账户只读预检 | **UNVERIFIED（未验证）** |
 | 账户级 bStock 抵押资格/抵押率 | **UNVERIFIED（未验证）** |
 | 连续 72 小时严格 Paper 门禁 | **UNVERIFIED（未验证）** |

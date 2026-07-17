@@ -43,6 +43,7 @@ class AcceptanceReport:
     passed: bool
     created_at: datetime
     git_revision: str
+    code_digest: str
     config_digest: str
     window_start: datetime | None
     window_end: datetime | None
@@ -77,11 +78,13 @@ def generate_acceptance_report(
     checks = evaluate_acceptance(evidence)
     passed = all(check.passed for check in checks)
     revision = git_revision(repository_root)
+    source_digest = code_digest(repository_root)
     digest = config_digest(config)
     base = {
         "passed": passed,
         "created_at": _timestamp(created_at),
         "git_revision": revision,
+        "code_digest": source_digest,
         "config_digest": digest,
         "window_start": _optional_timestamp(evidence.window_start),
         "window_end": _optional_timestamp(evidence.window_end),
@@ -97,6 +100,7 @@ def generate_acceptance_report(
         passed=passed,
         created_at=created_at,
         git_revision=revision,
+        code_digest=source_digest,
         config_digest=digest,
         window_start=evidence.window_start,
         window_end=evidence.window_end,
@@ -132,23 +136,28 @@ def collect_evidence(
 
     with database.transaction() as connection:
         heartbeat_rows = connection.execute(
-            "SELECT healthy, observed_at FROM runtime_heartbeats ORDER BY observed_at"
+            "SELECT healthy, observed_at FROM runtime_heartbeats "
+            "WHERE mode='paper' ORDER BY observed_at"
         ).fetchall()
         completed_cycles = int(
             connection.execute(
-                "SELECT COUNT(*) FROM positions WHERE state='flat' AND opened_at IS NOT NULL"
+                "SELECT COUNT(*) FROM positions WHERE state='flat' AND opened_at IS NOT NULL "
+                "AND position_id LIKE 'paper-%'"
             ).fetchone()[0]
         )
         finalized_funding = int(
-            connection.execute("SELECT COUNT(*) FROM funding_ledger").fetchone()[0]
+            connection.execute(
+                "SELECT COUNT(*) FROM funding_ledger WHERE mode='paper'"
+            ).fetchone()[0]
         )
         funding_rows = connection.execute(
-            "SELECT amount_usdt, settlement_time FROM funding_ledger"
+            "SELECT amount_usdt, settlement_time FROM funding_ledger WHERE mode='paper'"
         ).fetchall()
         fill_rows = connection.execute(
             """
             SELECT i.side, f.quantity, f.price, f.fee_usdt, f.filled_at
             FROM fills f JOIN order_intents i ON i.client_order_id=f.client_order_id
+            WHERE i.position_id LIKE 'paper-%'
             """
         ).fetchall()
         one_leg_incidents = int(
@@ -241,6 +250,7 @@ def render_markdown(report: AcceptanceReport) -> str:
         "",
         f"- Report digest: `{report.report_digest}`",
         f"- Git revision: `{report.git_revision}`",
+        f"- Source digest: `{report.code_digest}`",
         f"- Config digest: `{report.config_digest}`",
         f"- Created at: `{_timestamp(report.created_at)}`",
         f"- Data window: `{_optional_timestamp(report.window_start)}` to "
@@ -316,6 +326,47 @@ def git_revision(repository_root: Path) -> str:
         return "UNVERIFIED"
     revision = result.stdout.strip()
     return revision if len(revision) == 40 else "UNVERIFIED"
+
+
+def code_digest(repository_root: Path) -> str:
+    """Hash the strategy source tree and packaging metadata actually on disk."""
+
+    source_root = repository_root / "src" / "bstock_funding_carry"
+    paths = sorted(source_root.rglob("*.py"))
+    paths.extend(
+        path
+        for path in (source_root / "py.typed", repository_root / "pyproject.toml")
+        if path.is_file()
+    )
+    if not source_root.is_dir() or not paths:
+        return "UNVERIFIED"
+    digest = hashlib.sha256()
+    try:
+        for path in paths:
+            digest.update(path.relative_to(repository_root).as_posix().encode())
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+    except (OSError, ValueError):
+        return "UNVERIFIED"
+    return digest.hexdigest()
+
+
+def is_clean_worktree(repository_root: Path) -> bool:
+    """Return whether tracked files exactly match the current Git revision."""
+
+    try:
+        result = subprocess.run(
+            ("git", "status", "--porcelain", "--untracked-files=no"),
+            cwd=repository_root,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return not result.stdout.strip()
 
 
 def verify_report_payload(payload: dict[str, object]) -> bool:

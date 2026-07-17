@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from bstock_funding_carry.engine.runner import (
 from bstock_funding_carry.models import (
     EdgeAttribution,
     EdgeEstimate,
+    FundingObservation,
     MarketKind,
     PairedPosition,
     PairMapping,
@@ -193,3 +195,32 @@ def test_risk_reduction_exit_bypasses_profit_confirmation(tmp_path: Path) -> Non
     result = runner.run_cycle((position(),))
     assert result.exits[0].priority
     assert exits == ["position-1"]
+
+
+def test_finalized_funding_is_booked_once_during_open_position(tmp_path: Path) -> None:
+    repository = ledger(tmp_path)
+    observation = FundingObservation(
+        symbol="TSLA/USDT:USDT",
+        rate=Decimal("0.001"),
+        settlement_time=NOW - timedelta(hours=1),
+        observed_at=NOW - timedelta(hours=1),
+        finalized=True,
+    )
+    plan = replace(candidate(), finalized_funding=(observation,))
+    runner = StrategyRunner(
+        FakeScanner(plan),
+        PortfolioManager(StrategyConfig(), LiveConfig()),
+        repository,
+        mode=RunMode.PAPER,
+        risk_provider=normal_risk,
+    )
+    owned = replace(position(), opened_at=NOW - timedelta(hours=2))
+    runner.run_cycle((owned,))
+    runner.run_cycle((owned,))
+    with repository.database.transaction() as connection:
+        rows = connection.execute(
+            "SELECT amount_usdt, mode FROM funding_ledger"
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["amount_usdt"] == "0.100"
+    assert rows[0]["mode"] == "paper"

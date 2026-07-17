@@ -16,7 +16,13 @@ from bstock_funding_carry.models import MarketKind, OrderIntent, Side
 from bstock_funding_carry.storage.database import Database
 from bstock_funding_carry.storage.repositories import LedgerRepository
 
-from .report import config_digest, git_revision, verify_report_payload
+from .report import (
+    code_digest,
+    config_digest,
+    git_revision,
+    is_clean_worktree,
+    verify_report_payload,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +50,11 @@ def approve_live(
     revision = git_revision(repository_root)
     if revision == "UNVERIFIED" or payload.get("git_revision") != revision:
         raise ValueError("acceptance report Git revision does not match current code")
+    if not is_clean_worktree(repository_root):
+        raise ValueError("live approval requires a clean tracked Git worktree")
+    source_digest = code_digest(repository_root)
+    if source_digest == "UNVERIFIED" or payload.get("code_digest") != source_digest:
+        raise ValueError("acceptance report source digest does not match current code")
     digest = config_digest(config)
     if payload.get("config_digest") != digest:
         raise ValueError("acceptance report config digest does not match current config")
@@ -53,6 +64,7 @@ def approve_live(
         "paper_passed": True,
         "report_digest": payload["report_digest"],
         "git_revision": revision,
+        "code_digest": source_digest,
         "config_digest": digest,
         "approved_at": approved_at.astimezone(UTC).isoformat(),
     }
@@ -81,12 +93,18 @@ def promote_live(
 ) -> ManifestArtifact:
     """Promote only a clean, completed canary round trip under current approval."""
 
+    if not position_id.startswith("live-"):
+        raise ValueError("canary promotion requires a live position ID")
     approval_path = _resolve(repository_root, config.live.approval_manifest_path)
     approval = _read_json(approval_path, "live approval")
     if not _manifest_digest_valid(approval, "approval_digest"):
         raise ValueError("live approval digest is invalid")
     if approval.get("git_revision") != git_revision(repository_root):
         raise ValueError("live approval code revision is stale")
+    if approval.get("code_digest") != code_digest(repository_root):
+        raise ValueError("live approval source digest is stale")
+    if not is_clean_worktree(repository_root):
+        raise ValueError("canary promotion requires a clean tracked Git worktree")
     if approval.get("config_digest") != config_digest(config):
         raise ValueError("live approval config digest is stale")
     database = Database(_resolve(repository_root, config.database_path))
@@ -128,6 +146,7 @@ def promote_live(
         "version": 1,
         "approval_digest": approval["approval_digest"],
         "canary_position_id": position_id,
+        "code_digest": approval["code_digest"],
         "config_digest": approval["config_digest"],
         "promoted_at": promoted_at.astimezone(UTC).isoformat(),
     }
@@ -175,7 +194,11 @@ def evaluate_live_gate(
         return _gate(False, False, False, False, False, False, "approval manifest is invalid")
     approval_valid = _manifest_digest_valid(approval, "approval_digest")
     paper_passed = approval.get("paper_passed") is True and approval_valid
-    code_matches = approval.get("git_revision") == git_revision(repository_root)
+    code_matches = (
+        approval.get("git_revision") == git_revision(repository_root)
+        and approval.get("code_digest") == code_digest(repository_root)
+        and is_clean_worktree(repository_root)
+    )
     config_matches = approval.get("config_digest") == config_digest(config)
     promoted = _promotion_valid(config, repository_root, approval)
     limit = (
@@ -212,6 +235,8 @@ def canary_is_promoted(config: AppConfig, repository_root: Path) -> bool:
     return (
         _manifest_digest_valid(approval, "approval_digest")
         and approval.get("git_revision") == git_revision(repository_root)
+        and approval.get("code_digest") == code_digest(repository_root)
+        and is_clean_worktree(repository_root)
         and approval.get("config_digest") == config_digest(config)
         and _promotion_valid(config, repository_root, approval)
     )
@@ -231,6 +256,8 @@ def live_approval_is_valid(config: AppConfig, repository_root: Path) -> bool:
         _manifest_digest_valid(approval, "approval_digest")
         and approval.get("paper_passed") is True
         and approval.get("git_revision") == git_revision(repository_root)
+        and approval.get("code_digest") == code_digest(repository_root)
+        and is_clean_worktree(repository_root)
         and approval.get("config_digest") == config_digest(config)
     )
 
@@ -250,6 +277,7 @@ def _promotion_valid(
     return (
         _manifest_digest_valid(promotion, "promotion_digest")
         and promotion.get("approval_digest") == approval.get("approval_digest")
+        and promotion.get("code_digest") == approval.get("code_digest")
         and promotion.get("config_digest") == approval.get("config_digest")
     )
 

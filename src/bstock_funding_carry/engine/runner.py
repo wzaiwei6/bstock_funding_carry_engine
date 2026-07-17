@@ -29,6 +29,7 @@ from bstock_funding_carry.models import (
     ZERO,
     EdgeEstimate,
     FeeSchedule,
+    FundingObservation,
     MarketKind,
     PairedPosition,
     PositionState,
@@ -65,6 +66,7 @@ class ScannedCandidate:
     spot_exit_limit_price: Decimal
     perpetual_exit_limit_price: Decimal
     nearest_funding_rate: Decimal
+    finalized_funding: tuple[FundingObservation, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,9 +201,9 @@ class BinanceCandidateScanner:
         warnings: list[str] = []
         for pair in pairs:
             try:
-                candidates.append(self._candidate(pair, now))
+                candidates.append(self._candidate(pair))
             except Exception as exc:
-                warnings.append(f"{pair.underlying}: scan rejected ({type(exc).__name__})")
+                warnings.append(f"{pair.underlying}: {_public_rejection_reason(exc)}")
         return CandidateScan(
             candidates=tuple(candidates),
             discovered_pairs=len(pairs),
@@ -210,7 +212,7 @@ class BinanceCandidateScanner:
             generated_at=now,
         )
 
-    def _candidate(self, pair: object, now: datetime) -> ScannedCandidate:
+    def _candidate(self, pair: object) -> ScannedCandidate:
         from bstock_funding_carry.models import PairMapping
 
         if not isinstance(pair, PairMapping):
@@ -220,9 +222,10 @@ class BinanceCandidateScanner:
             MarketKind.PERPETUAL,
             pair.perpetual.symbol,
         )
-        if not is_fresh(spot_book, now, self._maximum_data_age) or not is_fresh(
+        evaluation_time = self._clock()
+        if not is_fresh(spot_book, evaluation_time, self._maximum_data_age) or not is_fresh(
             perpetual_book,
-            now,
+            evaluation_time,
             self._maximum_data_age,
         ):
             raise ValueError("stale order book")
@@ -230,6 +233,9 @@ class BinanceCandidateScanner:
         perpetual_mid = (
             perpetual_book.bids[0].price + perpetual_book.asks[0].price
         ) / Decimal("2")
+        price_ratio = spot_mid / perpetual_mid
+        if price_ratio < Decimal("0.50") or price_ratio > Decimal("2.00"):
+            raise ValueError("spot/perpetual price parity does not identify a bStock pair")
         spot_quantity = _round_down(
             self._notional
             / (
@@ -275,14 +281,14 @@ class BinanceCandidateScanner:
         forecast = forecast_funding(
             current,
             history,
-            now=now,
+            now=evaluation_time,
             history_size=self._funding_history_size,
             half_life_settlements=self._funding_half_life,
         )
         basis = self._market_data.basis_history(
             pair.spot.symbol,
             pair.perpetual.symbol,
-            since=now - timedelta(days=self._basis_days),
+            since=evaluation_time - timedelta(days=self._basis_days),
         )
         history_days = complete_history_days(basis)
         eligible_pair = apply_history_eligibility(
@@ -333,6 +339,7 @@ class BinanceCandidateScanner:
                 pair.perpetual.price_step,
             ),
             nearest_funding_rate=nearest_rate,
+            finalized_funding=history,
         )
 
 
@@ -439,6 +446,8 @@ class StrategyRunner:
         reduction_ids = set(risk.reduction_position_ids)
         for position in positions:
             candidate = plan_by_underlying.get(position.pair.underlying)
+            if candidate is not None:
+                self._record_finalized_funding(position, candidate)
             signal: ExitSignal | None = None
             if position.position_id in reduction_ids:
                 signal = ExitSignal(
@@ -494,6 +503,31 @@ class StrategyRunner:
             entries_frozen=not entries_healthy,
             reasons=tuple(dict.fromkeys(reasons)),
         )
+
+    def _record_finalized_funding(
+        self,
+        position: PairedPosition,
+        candidate: ScannedCandidate,
+    ) -> None:
+        if position.opened_at is None or position.perpetual_notional_usdt <= ZERO:
+            return
+        for observation in candidate.finalized_funding:
+            if (
+                not observation.finalized
+                or observation.settlement_time <= position.opened_at
+                or observation.settlement_time > candidate.estimate.calculated_at
+            ):
+                continue
+            settlement_key = int(observation.settlement_time.timestamp() * 1000)
+            self._ledger.record_funding(
+                f"funding-{position.position_id}-{settlement_key}",
+                position.position_id,
+                observation.symbol,
+                observation.rate,
+                position.perpetual_notional_usdt * observation.rate,
+                observation.settlement_time,
+                self._mode,
+            )
 
 
 class PaperExecutionCoordinator:
@@ -680,3 +714,9 @@ def _sell_impact(execution: Decimal, reference: Decimal) -> Decimal:
 
 def _buy_impact(execution: Decimal, reference: Decimal) -> Decimal:
     return max(ZERO, (execution / reference - Decimal("1")) * TEN_THOUSAND)
+
+
+def _public_rejection_reason(error: Exception) -> str:
+    if isinstance(error, ValueError) and str(error):
+        return str(error)[:240]
+    return f"public scan failed ({type(error).__name__})"
