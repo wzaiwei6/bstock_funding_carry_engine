@@ -36,6 +36,8 @@ class EntryExecutionRequest:
     spot_quantity: Decimal
     spot_limit_price: Decimal
     perpetual_limit_price: Decimal
+    spot_rollback_limit_price: Decimal | None = None
+    perpetual_rollback_limit_price: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +93,13 @@ class OrderExecutor:
         _require_positive(request.spot_quantity, "spot quantity")
         _require_positive(request.spot_limit_price, "spot limit price")
         _require_positive(request.perpetual_limit_price, "perpetual limit price")
+        if request.spot_rollback_limit_price is not None:
+            _require_positive(request.spot_rollback_limit_price, "spot rollback limit price")
+        if request.perpetual_rollback_limit_price is not None:
+            _require_positive(
+                request.perpetual_rollback_limit_price,
+                "perpetual rollback limit price",
+            )
         now = self._clock()
         position = PairedPosition(
             position_id=request.position_id,
@@ -204,8 +213,12 @@ class OrderExecutor:
                 )
             rollback_position, rollback_results, rollback_incidents = self._rollback_entry(
                 position,
-                spot_limit_price=request.spot_limit_price,
-                perpetual_limit_price=request.perpetual_limit_price,
+                spot_limit_price=(
+                    request.spot_rollback_limit_price or request.spot_limit_price
+                ),
+                perpetual_limit_price=(
+                    request.perpetual_rollback_limit_price or request.perpetual_limit_price
+                ),
             )
             results.extend(rollback_results)
             incidents.extend(rollback_incidents)
