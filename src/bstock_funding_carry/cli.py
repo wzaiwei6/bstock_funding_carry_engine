@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import importlib
+import asyncio
 import json
 import os
 import sys
@@ -17,6 +17,15 @@ from bstock_funding_carry.binance.market_data import (
     BinanceMarketData,
     default_public_exchanges,
 )
+from bstock_funding_carry.binance.portfolio_client import (
+    PortfolioMarginClient,
+    default_portfolio_api,
+)
+from bstock_funding_carry.binance.user_stream import (
+    PortfolioUserStream,
+    default_portfolio_stream_api,
+)
+from bstock_funding_carry.brokers.live import LiveBroker
 from bstock_funding_carry.brokers.paper import PaperBroker
 from bstock_funding_carry.config import AppConfig, load_config
 from bstock_funding_carry.engine.order_executor import OrderExecutor
@@ -24,12 +33,24 @@ from bstock_funding_carry.engine.portfolio_manager import PortfolioManager
 from bstock_funding_carry.engine.runner import (
     BinanceCandidateScanner,
     CandidateScan,
+    LiveExecutionCoordinator,
     PaperExecutionCoordinator,
+    RuntimeHealth,
     StrategyRunner,
     normal_paper_risk,
     run_forever,
 )
 from bstock_funding_carry.models import FeeSchedule, RunMode
+from bstock_funding_carry.notify.wecom import WeComNotifier
+from bstock_funding_carry.reporting.approval import (
+    approve_live,
+    canary_is_promoted,
+    evaluate_live_gate,
+    live_approval_is_valid,
+    promote_live,
+)
+from bstock_funding_carry.reporting.report import generate_acceptance_report
+from bstock_funding_carry.risk.manager import RiskManager
 from bstock_funding_carry.storage.database import Database
 from bstock_funding_carry.storage.repositories import LedgerRepository
 
@@ -168,8 +189,7 @@ def _command_status(args: argparse.Namespace) -> int:
 
 def _command_report(args: argparse.Namespace) -> int:
     config = _load_for_command(args.config, RunMode.PAPER)
-    module = importlib.import_module("bstock_funding_carry.reporting.report")
-    artifacts = cast(Any, module).generate_acceptance_report(config, Path.cwd())
+    artifacts = generate_acceptance_report(config, Path.cwd())
     print(artifacts.markdown_path)
     print(artifacts.json_path)
     return 0 if artifacts.report.passed else 1
@@ -177,16 +197,14 @@ def _command_report(args: argparse.Namespace) -> int:
 
 def _command_approve(args: argparse.Namespace) -> int:
     config = _load_for_command(args.config, RunMode.PAPER)
-    module = importlib.import_module("bstock_funding_carry.reporting.approval")
-    manifest = cast(Any, module).approve_live(config, cast(Path, args.report), Path.cwd())
+    manifest = approve_live(config, cast(Path, args.report), Path.cwd())
     print(manifest.path)
     return 0
 
 
 def _command_promote(args: argparse.Namespace) -> int:
     config = _load_for_command(args.config, RunMode.PAPER)
-    module = importlib.import_module("bstock_funding_carry.reporting.approval")
-    promotion = cast(Any, module).promote_live(config, str(args.position_id), Path.cwd())
+    promotion = promote_live(config, str(args.position_id), Path.cwd())
     print(promotion.path)
     return 0
 
@@ -248,11 +266,115 @@ def _run_paper(config: AppConfig, *, once: bool) -> int:
 
 
 def _run_live(config: AppConfig, *, once: bool) -> int:
-    del config, once
-    raise CliError(
-        "live execution remains fail-closed until a passing report, approve-live manifest, "
-        "matching code/config digests, signed account preflight, and canary limits are verified"
+    repository_root = Path.cwd()
+    if not live_approval_is_valid(config, repository_root):
+        raise CliError(
+            "live approval is absent or stale; a passing report and approve-live are required"
+        )
+    database = Database(config.database_path)
+    database.initialize()
+    ledger = LedgerRepository(database)
+    if not database.integrity_check():
+        raise CliError("database integrity check failed")
+    if ledger.non_terminal_positions() or ledger.unknown_orders():
+        raise CliError(
+            "startup reconciliation is required before another live process can submit orders"
+        )
+    notifier = (
+        WeComNotifier(config.notifications.wecom_webhook_url)
+        if config.notifications.wecom_enabled
+        else None
     )
+    try:
+        client = PortfolioMarginClient(default_portfolio_api(config.credentials))
+        initial_snapshot = client.account_snapshot()
+        stream = PortfolioUserStream(default_portfolio_stream_api(config.credentials))
+    except Exception as exc:
+        if notifier is not None:
+            notifier.send(f"bStock live preflight failed: {type(exc).__name__}")
+        raise CliError(f"signed Portfolio Margin preflight failed: {type(exc).__name__}") from exc
+    if not stream.health.available or stream.health.degraded:
+        raise CliError("Portfolio Margin user stream capability is degraded")
+    market_data = _build_market_data()
+    scanner = _build_scanner(config, market_data)
+    coordinator_holder: dict[str, LiveExecutionCoordinator] = {}
+
+    def gate_provider(intent: Any) -> Any:
+        coordinator = coordinator_holder.get("coordinator")
+        count = 0 if coordinator is None else len(coordinator.positions)
+        return evaluate_live_gate(
+            config,
+            repository_root,
+            intent,
+            open_position_count=count,
+        )
+
+    live_broker = LiveBroker(client, gate_provider)
+    executor = OrderExecutor(
+        live_broker,
+        ledger,
+        max_hedge_mismatch_ratio=config.risk.max_hedge_mismatch_ratio,
+        max_one_leg_seconds=float(config.risk.max_one_leg_seconds),
+        hedge_retry_count=config.execution.hedge_retry_count,
+    )
+    risk_manager = RiskManager(config.risk)
+    coordinator = LiveExecutionCoordinator(
+        executor,
+        client,
+        risk_manager,
+        maximum_snapshot_age=timedelta(seconds=config.strategy.market_data_max_age_seconds),
+        leverage=config.risk.max_perpetual_leverage,
+    )
+    coordinator_holder["coordinator"] = coordinator
+
+    def risk_provider(positions: tuple[Any, ...]) -> Any:
+        snapshot = client.account_snapshot()
+        return risk_manager.account_decision(snapshot, positions)
+
+    def stream_health() -> RuntimeHealth:
+        health = stream.health
+        return RuntimeHealth(
+            account_healthy=True,
+            user_stream_healthy=health.available and not health.degraded,
+            reasons=() if health.available and not health.degraded else ("stream degraded",),
+        )
+
+    runner = StrategyRunner(
+        scanner,
+        PortfolioManager(config.strategy, config.live),
+        ledger,
+        mode=RunMode.LIVE,
+        risk_provider=risk_provider,
+        runtime_health_provider=stream_health,
+        entry_handler=coordinator.open,
+        exit_handler=coordinator.close,
+        canary_promoted=canary_is_promoted(config, repository_root),
+    )
+
+    def cycle() -> Any:
+        try:
+            result = runner.run_cycle(tuple(coordinator.positions.values()))
+        except Exception as exc:
+            if notifier is not None:
+                notifier.send(f"bStock live cycle failed closed: {type(exc).__name__}")
+            raise
+        _print_scan(result.scan, as_json=False)
+        print(
+            f"uniMMR={initial_snapshot.uni_mmr}; allocations={len(result.allocations)}; "
+            f"exits={len(result.exits)}; entries_frozen={str(result.entries_frozen).lower()}"
+        )
+        return result
+
+    try:
+        if once:
+            cycle()
+        else:
+            run_forever(cycle, interval_seconds=config.strategy.scan_interval_seconds)
+    except KeyboardInterrupt:
+        print("stopped by operator")
+    finally:
+        asyncio.run(stream.close())
+    return 0
 
 
 def _load_for_command(path: Path, mode: RunMode) -> AppConfig:

@@ -147,19 +147,26 @@ def target_symbol_conflicts(
 ) -> tuple[str, ...]:
     """Return non-zero target symbols that are not already owned by this strategy."""
 
-    targets = {pair.spot.symbol, pair.perpetual.symbol}
-    owned = set(owned_symbols)
+    targets = {_symbol_id(pair.spot.symbol), _symbol_id(pair.perpetual.symbol)}
+    owned = {_symbol_id(symbol) for symbol in owned_symbols}
     return tuple(
         sorted(
             position.symbol
             for position in snapshot.positions
             if (
-                position.symbol in targets
+                _symbol_id(position.symbol) in targets
                 and position.quantity != 0
-                and position.symbol not in owned
+                and _symbol_id(position.symbol) not in owned
             )
         )
     )
+
+
+def _symbol_id(symbol: str) -> str:
+    base, separator, quote_and_settle = symbol.upper().partition("/")
+    if not separator:
+        return symbol.upper()
+    return f"{base}{quote_and_settle.partition(':')[0]}"
 
 
 def _require_aware(value: datetime) -> None:

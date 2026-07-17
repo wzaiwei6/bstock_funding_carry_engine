@@ -350,6 +350,108 @@ class LedgerRepository:
                 ),
             )
 
+    def record_heartbeat(
+        self,
+        heartbeat_id: str,
+        mode: RunMode,
+        healthy: bool,
+        reasons: tuple[str, ...],
+        observed_at: datetime,
+    ) -> None:
+        """Record one scheduler cycle for strict continuity checks."""
+
+        with self.database.transaction() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO runtime_heartbeats(
+                    heartbeat_id, mode, healthy, reasons_json, observed_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    heartbeat_id,
+                    mode.value,
+                    int(healthy),
+                    json.dumps(reasons, separators=(",", ":")),
+                    _timestamp(observed_at),
+                ),
+            )
+
+    def record_report(
+        self,
+        report_digest: str,
+        report_json: str,
+        report_markdown: str,
+        passed: bool,
+        created_at: datetime,
+    ) -> None:
+        """Persist an immutable acceptance artifact."""
+
+        with self.database.transaction() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO reports(
+                    report_digest, report_json, report_markdown, passed, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    report_digest,
+                    report_json,
+                    report_markdown,
+                    int(passed),
+                    _timestamp(created_at),
+                ),
+            )
+
+    def record_live_approval(
+        self,
+        approval_digest: str,
+        report_digest: str,
+        git_revision: str,
+        config_digest: str,
+        approved_at: datetime,
+    ) -> None:
+        """Persist a manual live approval bound to report, code, and config."""
+
+        with self.database.transaction() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO live_approvals(
+                    approval_digest, report_digest, git_revision, config_digest, approved_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    approval_digest,
+                    report_digest,
+                    git_revision,
+                    config_digest,
+                    _timestamp(approved_at),
+                ),
+            )
+
+    def record_canary_promotion(
+        self,
+        promotion_digest: str,
+        approval_digest: str,
+        canary_position_id: str,
+        promoted_at: datetime,
+    ) -> None:
+        """Persist an explicit clean-canary promotion."""
+
+        with self.database.transaction() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO canary_promotions(
+                    promotion_digest, approval_digest, canary_position_id, promoted_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (
+                    promotion_digest,
+                    approval_digest,
+                    canary_position_id,
+                    _timestamp(promoted_at),
+                ),
+            )
+
     def record_incident(
         self,
         incident_id: str,

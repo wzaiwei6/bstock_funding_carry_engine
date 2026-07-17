@@ -38,6 +38,7 @@ from bstock_funding_carry.models import (
     Side,
     utc_now,
 )
+from bstock_funding_carry.risk.manager import RiskManager
 from bstock_funding_carry.storage.repositories import LedgerRepository
 from bstock_funding_carry.strategy.edge_model import (
     TEN_THOUSAND,
@@ -137,6 +138,16 @@ class ExitHandler(Protocol):
     ) -> ExecutionOutcome | None: ...
 
 
+class LivePreflightClient(Protocol):
+    """Signed reads required immediately before a live entry."""
+
+    def account_snapshot(self) -> object: ...
+
+    def collateral_rate(self, asset: str) -> object: ...
+
+    def set_and_verify_um_leverage(self, symbol: str, leverage: int = 2) -> None: ...
+
+
 class BinanceCandidateScanner:
     """Build conservative edge estimates from live public Binance data."""
 
@@ -219,7 +230,14 @@ class BinanceCandidateScanner:
         perpetual_mid = (
             perpetual_book.bids[0].price + perpetual_book.asks[0].price
         ) / Decimal("2")
-        spot_quantity = _round_down(self._notional / spot_mid, pair.spot.quantity_step)
+        spot_quantity = _round_down(
+            self._notional
+            / (
+                spot_mid
+                * (Decimal("1") + self._maximum_slippage_bps / TEN_THOUSAND)
+            ),
+            pair.spot.quantity_step,
+        )
         perpetual_quantity = _round_down(
             self._notional / perpetual_mid,
             pair.perpetual.quantity_step,
@@ -235,6 +253,20 @@ class BinanceCandidateScanner:
         perpetual_exit = executable_price(perpetual_book, Side.BUY, perpetual_quantity)
         if not spot_entry.complete or not perpetual_entry.complete:
             raise ValueError("insufficient entry depth")
+        spot_limit = _round_up(
+            spot_entry.average_price
+            * (Decimal("1") + self._maximum_slippage_bps / TEN_THOUSAND),
+            pair.spot.price_step,
+        )
+        if spot_quantity * spot_limit > self._notional:
+            spot_quantity = _round_down(self._notional / spot_limit, pair.spot.quantity_step)
+            spot_entry = executable_price(spot_book, Side.BUY, spot_quantity)
+            spot_exit = executable_price(spot_book, Side.SELL, spot_quantity)
+            spot_limit = _round_up(
+                spot_entry.average_price
+                * (Decimal("1") + self._maximum_slippage_bps / TEN_THOUSAND),
+                pair.spot.price_step,
+            )
         current = self._market_data.current_funding(pair.perpetual.symbol)
         history = self._market_data.funding_history(
             pair.perpetual.symbol,
@@ -284,11 +316,7 @@ class BinanceCandidateScanner:
         return ScannedCandidate(
             estimate=estimate,
             spot_quantity=spot_quantity,
-            spot_limit_price=_round_up(
-                spot_entry.average_price
-                * (Decimal("1") + self._maximum_slippage_bps / TEN_THOUSAND),
-                pair.spot.price_step,
-            ),
+            spot_limit_price=spot_limit,
             perpetual_limit_price=_round_down(
                 perpetual_entry.average_price
                 * (Decimal("1") - self._maximum_slippage_bps / TEN_THOUSAND),
@@ -395,6 +423,14 @@ class StrategyRunner:
                 tier=RiskTier.FREEZE,
                 reasons=(f"account risk read failed: {type(exc).__name__}",),
             )
+        heartbeat_reasons = tuple(scan.warnings) + runtime_health.reasons + risk.reasons
+        self._ledger.record_heartbeat(
+            f"heartbeat-{uuid.uuid4().hex}",
+            self._mode,
+            scan.healthy and runtime_health.healthy,
+            heartbeat_reasons,
+            scan.generated_at,
+        )
         reasons = list(scan.warnings) + list(runtime_health.reasons) + list(risk.reasons)
         plan_by_underlying = {
             candidate.estimate.pair.underlying: candidate for candidate in scan.candidates
@@ -432,14 +468,21 @@ class StrategyRunner:
                 mode=self._mode,
                 canary_promoted=self._canary_promoted,
             )
-            for allocation in allocations:
-                candidate = plan_by_underlying[allocation.estimate.pair.underlying]
-                decision = "selected"
+            selected_underlyings = {
+                allocation.estimate.pair.underlying for allocation in allocations
+            }
+            for candidate in scan.candidates:
                 self._ledger.record_decision(
                     f"decision-{uuid.uuid4().hex}",
-                    allocation.estimate,
-                    decision,
+                    candidate.estimate,
+                    (
+                        "selected"
+                        if candidate.estimate.pair.underlying in selected_underlyings
+                        else "rejected"
+                    ),
                 )
+            for allocation in allocations:
+                candidate = plan_by_underlying[allocation.estimate.pair.underlying]
                 if self._entry_handler is not None:
                     self._entry_handler(allocation, candidate)
         else:
@@ -503,6 +546,104 @@ class PaperExecutionCoordinator:
             self.positions[position.position_id] = outcome.position
         return outcome
 
+
+class LiveExecutionCoordinator:
+    """Run account/collateral/leverage preflight before the shared executor."""
+
+    def __init__(
+        self,
+        executor: OrderExecutor,
+        client: LivePreflightClient,
+        risk_manager: RiskManager,
+        *,
+        maximum_snapshot_age: timedelta,
+        leverage: int = 2,
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self._executor = executor
+        self._client = client
+        self._risk_manager = risk_manager
+        self._maximum_age = maximum_snapshot_age
+        self._leverage = leverage
+        self._clock = clock
+        self.positions: dict[str, PairedPosition] = {}
+
+    def open(
+        self,
+        allocation: PositionAllocation,
+        candidate: ScannedCandidate,
+    ) -> ExecutionOutcome:
+        from bstock_funding_carry.models import AccountSnapshot, CollateralRate
+
+        snapshot = self._client.account_snapshot()
+        rate = self._client.collateral_rate(candidate.estimate.pair.spot.base)
+        if not isinstance(snapshot, AccountSnapshot):
+            raise TypeError("signed account snapshot is invalid")
+        collateral_verified = (
+            isinstance(rate, CollateralRate)
+            and rate.rate > ZERO
+            and timedelta(0) <= self._clock() - rate.observed_at <= self._maximum_age
+        )
+        attribution = candidate.estimate.attribution
+        owned_symbols = {
+            symbol
+            for position in self.positions.values()
+            for symbol in (position.pair.spot.symbol, position.pair.perpetual.symbol)
+        }
+        decision = self._risk_manager.entry_decision(
+            snapshot,
+            candidate.estimate.pair,
+            candidate_notional_usdt=allocation.notional_usdt,
+            adverse_basis_loss_usdt=attribution.basis_risk_reserve,
+            reserved_costs_usdt=attribution.total_costs,
+            collateral_verified=collateral_verified,
+            owned_symbols=owned_symbols,
+            now=self._clock(),
+            maximum_snapshot_age=self._maximum_age,
+        )
+        if not decision.allowed:
+            raise PermissionError(f"live entry risk blocked: {'; '.join(decision.reasons)}")
+        self._client.set_and_verify_um_leverage(
+            candidate.estimate.pair.perpetual.symbol,
+            self._leverage,
+        )
+        position_id = f"live-{candidate.estimate.pair.underlying}-{uuid.uuid4().hex[:16]}"
+        outcome = self._executor.open_pair(
+            EntryExecutionRequest(
+                position_id=position_id,
+                estimate=allocation.estimate,
+                spot_quantity=candidate.spot_quantity,
+                spot_limit_price=candidate.spot_limit_price,
+                perpetual_limit_price=candidate.perpetual_limit_price,
+                spot_rollback_limit_price=candidate.spot_exit_limit_price,
+                perpetual_rollback_limit_price=candidate.perpetual_exit_limit_price,
+            )
+        )
+        if outcome.position.state is not PositionState.FLAT:
+            self.positions[position_id] = outcome.position
+        return outcome
+
+    def close(
+        self,
+        position: PairedPosition,
+        candidate: ScannedCandidate | None,
+        signal: ExitSignal,
+    ) -> ExecutionOutcome | None:
+        del signal
+        if candidate is None:
+            return None
+        outcome = self._executor.close_pair(
+            ExitExecutionRequest(
+                position=position,
+                perpetual_limit_price=candidate.perpetual_exit_limit_price,
+                spot_limit_price=candidate.spot_exit_limit_price,
+            )
+        )
+        if outcome.position.state is PositionState.FLAT:
+            self.positions.pop(position.position_id, None)
+        else:
+            self.positions[position.position_id] = outcome.position
+        return outcome
 
 def normal_paper_risk(_: tuple[PairedPosition, ...]) -> RiskDecision:
     """Return a stable paper account tier; forced risk tests cover real thresholds."""

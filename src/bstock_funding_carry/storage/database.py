@@ -97,6 +97,14 @@ CREATE TABLE IF NOT EXISTS funding_ledger (
     mode TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS runtime_heartbeats (
+    heartbeat_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    healthy INTEGER NOT NULL,
+    reasons_json TEXT NOT NULL,
+    observed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS risk_snapshots (
     snapshot_id TEXT PRIMARY KEY,
     uni_mmr TEXT NOT NULL,
@@ -147,6 +155,7 @@ CREATE INDEX IF NOT EXISTS idx_positions_state ON positions(state);
 CREATE INDEX IF NOT EXISTS idx_orders_state ON order_intents(state);
 CREATE INDEX IF NOT EXISTS idx_transitions_position ON position_transitions(position_id);
 CREATE INDEX IF NOT EXISTS idx_funding_position ON funding_ledger(position_id);
+CREATE INDEX IF NOT EXISTS idx_heartbeats_time ON runtime_heartbeats(observed_at);
 CREATE INDEX IF NOT EXISTS idx_incidents_resolved ON incidents(resolved);
 """
 
@@ -199,4 +208,3 @@ class Database:
         with sqlite3.connect(self.path, timeout=30) as connection:
             row = connection.execute("PRAGMA integrity_check").fetchone()
         return row is not None and row[0] == "ok"
-
