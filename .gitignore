@@ -2,7 +2,12 @@
 .env
 .env.*
 !.env.example
+config/config.yaml
 config/*.local.yaml
+config/private*.yaml
+*.pem
+*.key
+*.p12
 
 # Runtime state and account-derived artifacts
 *.db
@@ -13,6 +18,9 @@ config/*.local.yaml
 data/
 logs/
 reports/
+*.log
+*.pid
+*.pid.lock
 
 # Python
 __pycache__/
@@ -20,14 +28,25 @@ __pycache__/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
 .venv/
 venv/
+.eggs/
+*.egg
 build/
 dist/
 *.egg-info/
+*.whl
+pip-wheel-metadata/
+wheelhouse/
 
 # Editors and operating systems
 .DS_Store
 .idea/
 .vscode/
-
