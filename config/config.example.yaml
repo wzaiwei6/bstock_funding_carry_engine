@@ -1,0 +1,43 @@
+run_mode: paper
+database_path: data/bstock_funding_carry.db
+report_directory: reports
+
+strategy:
+  scan_interval_seconds: 60
+  market_data_max_age_seconds: 10
+  target_notional_usdt: "100"
+  capital_budget_usdt: "1500"
+  max_positions: 3
+  max_notional_per_leg_usdt: "500"
+  min_net_edge_bps: "10"
+  funding_history_size: 21
+  funding_half_life_settlements: "3"
+  basis_history_days: 14
+  live_minimum_basis_history_days: 7
+  exit_slippage_floor_bps: "5"
+
+risk:
+  max_perpetual_leverage: 2
+  internal_collateral_multiplier: "0.50"
+  entry_uni_mmr: "3.0"
+  freeze_uni_mmr: "2.5"
+  emergency_uni_mmr: "2.0"
+  max_hedge_mismatch_ratio: "0.005"
+  max_one_leg_seconds: 5
+
+execution:
+  max_slippage_bps: "20"
+  paper_extra_slippage_bps: "2"
+  paper_latency_ms: 250
+  hedge_retry_count: 1
+
+live:
+  enabled: false
+  capital_budget_usdt: "0"
+  approval_manifest_path: data/live-approval.json
+  canary_promotion_path: data/live-promotion.json
+  canary_max_positions: 1
+  canary_notional_per_leg_usdt: "100"
+
+notifications:
+  wecom_enabled: false
