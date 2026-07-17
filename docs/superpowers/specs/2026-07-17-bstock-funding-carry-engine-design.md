@@ -370,6 +370,30 @@ A signed read-only Portfolio Margin preflight and live canary cannot be claimed 
 - CI runs lint, type checking, tests, and package build without credentials.
 - Public documentation must not claim guaranteed profit, guaranteed delta neutrality, or guaranteed bStock collateral eligibility.
 
+### 14.1 Public README Experience
+
+The repository ships an English-first `README.md` and a structurally equivalent Chinese `README.zh-CN.md`. Each document links to the other at the top. The English README is the default GitHub landing page so international and Chinese users can both evaluate and operate the project.
+
+Both READMEs use the same product-entry structure:
+
+1. Centered project title, concise positioning, and language switch.
+2. Restrained badges for real static facts such as Python version, MIT license, paper-first default, and gated live mode.
+3. A plain-language explanation of the bStock spot-long and equity-perpetual-short carry strategy.
+4. One Mermaid flow diagram covering discovery, net-edge ranking, Top 3 selection, paired execution, monitoring, and exit.
+5. A risk-parameter table showing the 500 USDT per-leg cap, Top 3 concurrency, 2x perpetual leverage, extra 50% collateral haircut, 72-hour paper gate, and 100 USDT canary.
+6. Installation and a five-minute paper-mode quick start.
+7. Configuration and environment-variable reference with secret-safe examples.
+8. CLI command reference.
+9. Expected-net-edge methodology and cost deductions.
+10. Paper acceptance rules and links to generated report examples.
+11. Live double lock, canary, and manual promotion workflow.
+12. Architecture, SQLite audit trail, idempotency, and recovery behavior.
+13. Development, verification, contribution, security, license, and risk-disclaimer sections.
+
+The visual style is professional and restrained: clear hierarchy, short paragraphs, compact tables, one Mermaid diagram, and collapsible advanced configuration where useful. It does not rely on decorative emoji or excessive badges.
+
+Installation commands, configuration keys, CLI examples, and output samples are added only after they have been verified against the implemented package. The README must not contain fabricated returns, screenshots, stars, CI status, or account output. Account-specific checks that have not actually run are labeled `UNVERIFIED`.
+
 ## 15. Delivery Definition
 
 The implementation is complete when:
