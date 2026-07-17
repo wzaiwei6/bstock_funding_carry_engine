@@ -1,0 +1,69 @@
+{
+  "candidate_decisions": 0,
+  "checks": [
+    {
+      "actual": "duration=0h, heartbeats=0, unhealthy=0, max_gap=None seconds",
+      "check_id": "continuous_operation",
+      "passed": false,
+      "reason": "runtime evidence is incomplete",
+      "requirement": "at least 72 continuous hours with no unhealthy or oversized heartbeat gap"
+    },
+    {
+      "actual": "0",
+      "check_id": "complete_cycles",
+      "passed": false,
+      "reason": "complete open-to-flat paper cycles requirement not met",
+      "requirement": "at least 3 complete open-to-flat paper cycles"
+    },
+    {
+      "actual": "0",
+      "check_id": "funding_settlements",
+      "passed": false,
+      "reason": "finalized funding settlement records requirement not met",
+      "requirement": "at least 6 finalized funding settlement records"
+    },
+    {
+      "actual": "0 USDT",
+      "check_id": "cost_complete_pnl",
+      "passed": false,
+      "reason": "cost-complete net P&L is not positive",
+      "requirement": "aggregate net P&L after execution prices, fees, and funding must be positive"
+    },
+    {
+      "actual": "0",
+      "check_id": "one_leg_exposure",
+      "passed": true,
+      "reason": "unresolved one-leg exposure incidents above five seconds: none",
+      "requirement": "zero unresolved one-leg exposure incidents above five seconds"
+    },
+    {
+      "actual": "0",
+      "check_id": "state_integrity",
+      "passed": true,
+      "reason": "unresolved state, idempotency, recovery, or unknown-order incidents: none",
+      "requirement": "zero unresolved state, idempotency, recovery, or unknown-order incidents"
+    },
+    {
+      "actual": "all passed",
+      "check_id": "forced_risk_scenarios",
+      "passed": true,
+      "reason": "forced risk behavior matches policy",
+      "requirement": "all deterministic risk-tier and emergency-event scenarios must pass"
+    }
+  ],
+  "config_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "created_at": "2026-07-17T00:00:00+00:00",
+  "git_revision": "UNVERIFIED",
+  "minimum_uni_mmr": null,
+  "passed": false,
+  "pnl": {
+    "execution_pnl_usdt": "0",
+    "fees_usdt": "0",
+    "funding_usdt": "0",
+    "maximum_drawdown_usdt": "0",
+    "net_pnl_usdt": "0"
+  },
+  "report_digest": "9303ee3d7321cf86cdc98692a072ad0c71951d938a54e4397edca02aa02b33b7",
+  "window_end": null,
+  "window_start": null
+}
